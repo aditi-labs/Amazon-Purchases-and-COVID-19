@@ -1,0 +1,587 @@
+---
+title: "Shopping Through a Pandemic: Amazon Purchases and COVID-19"
+author: "Aditi Sharma, Arisha Gupta"
+date: today
+format:
+  dashboard:
+    theme: cosmo
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Home {scrolling="true"}
+
+## Row {height=560px}
+
+::: {.card title="Amazon Orders during Covid19"}
+![A photo related to COVID-19 and online shopping](covidPic.jpeg){height=450px}
+:::
+
+## Row {height=540px}
+
+::: {.card title="Project Overview"}
+When COVID-19 hit the US, a lot of everyday life moved online, and shopping was a big part of that. According to the [US Census Bureau](https://www.census.gov/library/stories/2020/11/share-of-online-retail-sales-soaring.html), online shopping made up 16.1% of all US retail sales in the second quarter of 2020, compared to 11.8% in the quarter before. We wanted to examine how Amazon purchases changed across states from 2020 to 2022.
+
+Our project has three main questions:
+
+1. **How did monthly Amazon purchases change as COVID-19 cases rose and fell from 2020 to 2022?**
+2. **Did states have more Amazon purchases in their high COVID months than in their low COVID months?**
+3. **Which product categories changed the most during high COVID months?**
+
+To answer these, we combined two datasets. The first is [Open e-commerce 1.0](https://doi.org/10.7910/DVN/YGLYDY), a collection of real Amazon purchase histories shared by volunteers, which tells us what people bought, when, and where it was shipped. The second is the CDC's [Weekly United States COVID-19 Cases and Deaths by State](https://data.cdc.gov/d/pwn4-m3yp), which tells us how many new COVID cases each state reported each week. We joined them by state and month so every row shows both shopping and COVID levels for the same place and time.
+
+Understanding changes in online shopping during the pandemic may help businesses prepare for future disruptions.
+
+There are also ethical questions and limits to keep in mind. Purchase histories are very personal, and even anonymized data can reveal things about someone's health or life, so we only report results for whole states and months, never for individual shoppers.
+:::
+
+## Row {height=400px}
+
+::: {.card title="Source Files"}
+We load the source files to check their sample sizes before cleaning. CDC counts are read as text so commas can be removed later.
+
+```{r}
+amazon_raw <- read.csv("amazon-purchases.csv", encoding = "UTF-8")
+
+cdc_raw <- read.csv(
+  "Weekly_United_States_COVID-19_Cases_and_Deaths_by_State_-_ARCHIVED_20261103.csv",
+  colClasses = "character"
+)
+
+```
+
+:::
+
+## Row {height=100px}
+
+::: {.card title="Data Context"}
+The two datasets describe purchases and reported COVID-19 cases. Their coverage and limitations affect how we interpret the results.
+:::
+
+## Row {height=600px}
+
+::: {.card title="Data Context: Amazon Purchases"}
+**Source:** [Open e-commerce 1.0 on Harvard Dataverse](https://doi.org/10.7910/DVN/YGLYDY), described in [Berke et al., *Scientific Data*, 2024](https://www.nature.com/articles/s41597-024-03329-6)
+
+**Created by:** Alex Berke and a team of researchers at the MIT Media Lab.
+
+**Sample:** Between November 2022 and March 2023, the researchers recruited 5,027 US adults through the online survey platforms Prolific and CloudResearch. Each participant exported their own Amazon order history from 2018 to 2022 and chose whether to share it, and they were paid either way. In total, the dataset has about 1.85 million purchase records, and each one includes the order date, price, quantity, product category, and the US state it was shipped to.
+
+**How well it represents the population:** A big benefit of this sample is that it shows real purchases from thousands of people across every state, which is data companies almost never share publicly. The shortcoming is that the participants are not a random sample of Americans. The researchers found they skew younger, more female, and more educated than the US population.
+:::
+
+::: {.card title="Data Context: CDC COVID-19 Cases"}
+**Source:** [CDC: Weekly United States COVID-19 Cases and Deaths by State](https://data.cdc.gov/d/pwn4-m3yp)
+
+**Created by:** The Centers for Disease Control and Prevention (CDC)
+
+**Sample:** Each row is one reporting week for a state, Washington DC, New York City, or a US territory. For each week, it records the number of new COVID-19 cases and deaths that were reported, plus running totals. Reports are collected from public health jurisdictions. The data starts in early 2020 and runs until the CDC stopped this weekly reporting in 2023.
+
+**How well it represents the population:** The dataset covers every state, although reporting practices may differ. The downloaded file contains `r nrow(cdc_raw)` weekly records. The shortcoming is that it only counts cases that were tested and reported. Testing was limited early in 2020, and by 2022 many people used home tests that were never reported, so the real number of infections was higher.
+:::
+
+# Data Processing {scrolling="true"}
+
+## Row {height=250px}
+
+::: {.card title="Loading Libraries"}
+
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(plotly)
+```
+:::
+
+## Row {height=570px}
+
+::: {.card title="Loading the Data"}
+We check the number of records in the source files before filtering them.
+
+```{r}
+
+nrow(amazon_raw)
+nrow(cdc_raw)
+```
+
+The Amazon file starts with `r nrow(amazon_raw)` purchase records, and the CDC file starts with `r nrow(cdc_raw)` weekly reports.
+:::
+
+## Row {height=1000px}
+
+::: {.card title="Cleaning the Amazon Purchases"}
+Our two datasets record time differently. Amazon has exact order dates, while the CDC reports weekly, so we cut each order date down to just its year and month so the two can match. We also cleaned up the state codes, labeled purchases with no category as "(Missing)" so they still count toward totals, and kept only the 50 states, DC, and the years 2020 to 2022.
+
+```{r}
+states <- c(state.abb, "DC")
+
+amazon <- amazon_raw |>
+  mutate(
+    state = toupper(trimws(Shipping.Address.State)),
+    month = substr(Order.Date, 1, 7),
+    category = trimws(Category),
+    category = if_else(is.na(category) | category == "", "(Missing)", category)
+  ) |>
+  filter(
+    state %in% states,
+    month >= "2020-01",
+    month <= "2022-12"
+  )
+
+amazon_monthly <- amazon |>
+  group_by(state, month, category) |>
+  summarize(
+    purchase_records = n(),
+    .groups = "drop"
+  )
+
+head(amazon_monthly)
+```
+:::
+
+## Row {height=910px}
+
+::: {.card title="Cleaning the CDC Cases"}
+The CDC data needed its own cleaning before it could match. We removed the commas from case counts and turned them into numbers, and we converted each week's end date into a real date so we could pull out its month. Each week is counted in the month it ends.
+
+```{r}
+cdc <- cdc_raw |>
+  mutate(
+    state = toupper(trimws(state)),
+    week_end = as.Date(end_date, "%m/%d/%Y"),
+    weekly_cases = as.numeric(gsub(",", "", new_cases)),
+    month = format(week_end, "%Y-%m"),
+    state = if_else(state == "NYC", "NY", state)
+  ) |>
+  filter(
+    state %in% states,
+    month >= "2020-01",
+    month <= "2022-12"
+  )
+
+cdc_monthly <- cdc |>
+  group_by(state, month) |>
+  summarize(
+    reported_new_cases = sum(weekly_cases),
+    .groups = "drop"
+  )
+
+head(cdc_monthly)
+```
+:::
+
+## Row {height=550px}
+
+::: {.card title="Joining the Two Datasets"}
+We used a left join on state and month because the Amazon data is the focus of our project. A left join keeps every Amazon row and adds the matching COVID case count next to it.
+
+```{r}
+joined <- amazon_monthly |>
+  left_join(cdc_monthly, join_by(state, month))
+
+head(joined)
+```
+
+The joined data has `r nrow(joined)` rows, where each row is one state, one month, and one product category.
+:::
+
+## Row {height=650px}
+
+::: {.card title="One Row per State and Month"}
+Because each row of the joined data is a single category, the same COVID case count repeats for every category in a state and month. For Questions 1 and 2, we only care about total shopping, so we collapse the data to one row per state and month. For the case count we use mean() instead of sum(). Since every category row in a state and month has the exact same case number, the mean just gives us that number once.
+
+```{r}
+state_month_df <- joined |>
+  group_by(state, month) |>
+  summarize(
+    purchase_records = sum(purchase_records),
+    reported_new_cases = mean(reported_new_cases),
+    .groups = "drop"
+  )
+
+head(state_month_df)
+```
+:::
+
+# Q1: Purchases Over Time {scrolling="true"}
+
+## Row {height=950px}
+
+::: {.card title="Monthly Amazon Purchases vs. New COVID-19 Cases"}
+We summarize the joined data by month to compare purchase records and reported cases over time. Separate panels keep the two different scales readable.
+
+```{r}
+#| fig-height: 7
+monthly_df <- state_month_df |>
+  group_by(month) |>
+  summarize(
+    amazon_purchases = sum(purchase_records),
+    covid_cases = if_else(all(is.na(reported_new_cases)), NA_real_, sum(reported_new_cases, na.rm = TRUE)),
+    .groups = "drop"
+  ) |>
+  mutate(month_date = as.Date(paste0(month, "-01")))
+
+monthly_long_df <- monthly_df |>
+  pivot_longer(
+    !c(month, month_date),
+    names_to = "measure",
+    values_to = "total"
+  ) |>
+  mutate(
+    measure = if_else(
+      measure == "amazon_purchases",
+      "Amazon purchase records (our sample)",
+      "Reported COVID-19 cases (matched state-months)"
+    )
+  )
+
+trend_plot <- monthly_long_df |>
+  ggplot() +
+  geom_line(aes(x = month_date, y = total, color = measure)) +
+  geom_point(aes(
+    x = month_date,
+    y = total,
+    color = measure,
+    text = paste("Month:", month, "<br>Total:", total)
+  )) +
+  facet_wrap(~measure, ncol = 1, scales = "free_y") +
+  labs(
+    title = "Monthly Amazon Purchases vs. New COVID-19 Cases, 2020 to 2022",
+    x = "Month",
+    y = "Monthly total",
+    color = "Measure"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+ggplotly(trend_plot, tooltip = "text")
+```
+:::
+
+## Row {height=300px}
+
+::: {.card title="How This Chart Answers Question 1"}
+To see if shopping moved with COVID, we added up every state's purchases and cases for each month. Purchases and cases are on very different scales so we used `pivot_longer()` to stack them into one column and `facet_wrap()` to give each its own panel and y axis. 
+
+**Tool used (Dates):** we turned each "2020-04" style month into a real date with `as.Date()`. Because ggplot knows these are dates, it spaces the months evenly in time and only labels every few months on the x axis.
+
+The original analysis showed a rise in purchases in spring 2020 and peaks around December. The two panels help compare these patterns with reported COVID cases, without assuming that the changes have the same cause.
+:::
+
+## Row {height=700px}
+
+::: {.card title="Measuring the Spring 2020 Jump"}
+The graph made it look like shopping jumped in spring 2020, before cases got very high. To check that with numbers, we compared the average monthly purchases in January and February 2020, before the pandemic hit, to April through June 2020, right after lockdowns started.
+
+```{r}
+before_df <- monthly_df |>
+  filter(month %in% c("2020-01", "2020-02")) |>
+  summarize(avg = mean(amazon_purchases))
+
+after_df <- monthly_df |>
+  filter(month %in% c("2020-04", "2020-05", "2020-06")) |>
+  summarize(avg = mean(amazon_purchases))
+
+spring_jump_pct <- round((after_df$avg - before_df$avg) / before_df$avg * 100, 1)
+spring_jump_pct
+```
+
+Monthly purchases in our sample went up by about **`r spring_jump_pct`%** from early 2020 to spring 2020.
+:::
+
+# Q2: High vs Low COVID {scrolling="true"}
+
+## Row {height=900px}
+
+::: {.card title="Labeling High and Low COVID Months"}
+States differ in population and in the number of shoppers represented in our sample. Instead, we compared each state to itself. We labeled each month as "High" if that state's cases were above its own median month, and "Low" if not. 
+
+**Tool used:** we used `if_else()` to create this new label. We need it because our question is about high versus low COVID periods, and the CDC data only has raw counts. The alternative would be to filter the data into two separate dataframes, one for high and one for low months, and summarize each one, but that would double our code and make the two groups harder to compare side by side.
+
+```{r}
+covid_level_df <- state_month_df |>
+  group_by(state) |>
+  mutate(
+    covid_level = if_else(
+      reported_new_cases > median(reported_new_cases, na.rm = TRUE),
+      "High",
+      "Low"
+    )
+  ) |>
+  ungroup() |>
+  filter(!is.na(covid_level))
+
+level_summary_df <- covid_level_df |>
+  group_by(covid_level) |>
+  summarize(
+    state_months = n(),
+    avg_purchases = mean(purchase_records),
+    .groups = "drop"
+  )
+
+level_summary_df
+```
+:::
+
+## Row {height=800px}
+
+::: {.card title="Average Purchases in High vs. Low COVID Months"}
+We compare the average number of purchase records per observed state-month in each group.
+
+```{r}
+#| fig-alt: "A bar chart comparing the average number of Amazon purchase records per state in high COVID months versus low COVID months from 2020 to 2022."
+#| fig-height: 5
+high_df <- level_summary_df |>
+  filter(covid_level == "High")
+
+low_df <- level_summary_df |>
+  filter(covid_level == "Low")
+
+high_avg <- high_df$avg_purchases
+low_avg <- low_df$avg_purchases
+
+custom_colors <- c("red", "orange")
+
+level_plot <- level_summary_df |>
+  ggplot() +
+  geom_col(aes(
+    x = covid_level,
+    y = avg_purchases,
+    fill = covid_level,
+    text = paste("Average purchases:", round(avg_purchases, 1))
+  )) +
+  scale_fill_manual(values = custom_colors) +
+  labs(
+    title = "Average Amazon Purchases per State in High vs. Low COVID Months",
+    x = "COVID level in that month (compared to the state's own median)",
+    y = "Average purchase records per state-month",
+    fill = "COVID level"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+ggplotly(level_plot, tooltip = "text")
+```
+
+On average, states had about **`r round(high_avg)`** purchase records in their high COVID months compared to **`r round(low_avg)`** in their low COVID months, which is about **`r round((high_avg - low_avg) / low_avg * 100, 1)`%** more.
+:::
+
+## Row {height=1250px}
+
+::: {.card title="Percent Difference for Each State"}
+We calculate the difference within each state to see whether the overall pattern is consistent across states.
+
+```{r}
+#| fig-height: 10
+state_diff_df <- covid_level_df |>
+  group_by(state, covid_level) |>
+  summarize(avg_purchases = mean(purchase_records), .groups = "drop") |>
+  pivot_wider(
+    names_from = "covid_level",
+    values_from = "avg_purchases"
+  ) |>
+  filter(!is.na(High), !is.na(Low), Low > 0) |>
+  mutate(
+    percent_diff = (High - Low) / Low * 100,
+    direction = if_else(
+      percent_diff >= 0,
+      "Same or more purchases in high COVID months",
+      "Fewer purchases in high COVID months"
+    )
+  ) |>
+  arrange(desc(percent_diff))
+
+states_more_df <- state_diff_df |>
+  filter(percent_diff > 0)
+
+states_more <- nrow(states_more_df)
+
+state_plot <- state_diff_df |>
+  ggplot() +
+  geom_col(aes(
+    x = reorder(state, percent_diff),
+    y = percent_diff,
+    fill = direction,
+    text = paste(state, "<br>Difference:", round(percent_diff, 1), "%")
+  )) +
+  coord_flip() +
+  scale_fill_manual(values = c("orange", "red")) +
+  labs(
+    title = "How Much More Each State Shopped in High COVID Months",
+    x = "State",
+    y = "Percent difference in average purchases",
+    fill = "Direction"
+  ) +
+  theme_minimal()
+
+ggplotly(state_plot, tooltip = "text")
+```
+:::
+
+## Row {height=300px}
+
+::: {.card title="How These Charts Answer Question 2"}
+The overall bar chart gives us the big picture, but an average can hide a lot. A few large states could be pulling the number up while most states show no difference. To check, we used `pivot_wider()` to put each state's high and low averages side by side in the same row, which made it easy to calculate a percent difference for every state.
+
+**`r states_more` out of `r nrow(state_diff_df)`** states had more Amazon purchases on average in their high COVID months than in their low ones. You can hover over any bar to see the exact difference for that state.
+
+This comparison describes purchase records in our sample, not the effect of COVID on individual shoppers. One thing to keep in mind is that most states' worst COVID months were in winter, which is also holiday shopping season, so part of this difference could come from the holidays rather than COVID itself. Small states like Wyoming and Vermont also have only a few participants in our sample, so their bars can swing a lot by chance.
+:::
+
+# Q3: Product Categories {scrolling="true"}
+
+## Row {height=850px}
+
+::: {.card title="Building the Category Data"}
+We focus on the ten most common categories to make the comparison readable. We exclude missing category labels and categories explicitly labeled as gift cards. We use `complete()` with `nesting(state, month)` so that zero counts are added only for state-months observed in the purchase data. This avoids treating unobserved state-months as zero purchases.
+
+```{r}
+top_categories_df <- joined |>
+  filter(category != "(Missing)",
+         !category %in% c("GIFT_CARD", "GIFT_CARDS", "GIFT CARD", "GIFT CARDS")) |>
+  group_by(category) |>
+  summarize(total_records = sum(purchase_records), .groups = "drop") |>
+  arrange(desc(total_records)) |>
+  slice(1:10)
+
+category_state_month_df <- joined |>
+  select(state, month, category, purchase_records) |>
+  complete(nesting(state, month), category = top_categories_df$category,
+           fill = list(purchase_records = 0)) |>
+  filter(category %in% top_categories_df$category) |>
+  mutate(category = gsub("_", " ", category))
+```
+:::
+
+## Row {height=950px}
+
+::: {.card title="Change in Each Category During High COVID Months"}
+We use the high and low labels from Question 2 to compare average purchase records for each category. Percentage differences make categories with different purchase counts easier to compare.
+
+```{r}
+#| fig-height: 5
+covid_labels_df <- covid_level_df |>
+  select(state, month, covid_level)
+
+category_level_df <- category_state_month_df |>
+  left_join(covid_labels_df, join_by(state, month)) |>
+  filter(!is.na(covid_level)) |>
+  group_by(category, covid_level) |>
+  summarize(avg_records = mean(purchase_records), .groups = "drop") |>
+  pivot_wider(
+    names_from = "covid_level",
+    values_from = "avg_records"
+  ) |>
+  filter(!is.na(High), !is.na(Low), Low > 0) |>
+  mutate(
+    percent_diff = (High - Low) / Low * 100,
+    direction = if_else(percent_diff >= 0, "Same or increase", "Decrease")
+  ) |>
+  arrange(desc(percent_diff))
+
+biggest_increase_df <- category_level_df |>
+  slice(1)
+
+smallest_change_df <- category_level_df |>
+  arrange(percent_diff) |>
+  slice(1)
+
+biggest_increase <- biggest_increase_df$category
+smallest_change <- smallest_change_df$category
+
+category_plot <- category_level_df |>
+  ggplot() +
+  geom_col(aes(
+    x = reorder(category, percent_diff),
+    y = percent_diff,
+    fill = direction,
+    text = paste(category, "<br>Difference:", round(percent_diff, 1), "%")
+  )) +
+  coord_flip() +
+  scale_fill_manual(values = c("Same or increase" = "steelblue", "Decrease" = "orange")) +
+  labs(
+    title = "Percent Change in Purchases During High COVID Months, by Category",
+    x = "Product category",
+    y = "Percent difference (high vs. low COVID months)",
+    fill = "Direction"
+  ) +
+  theme_minimal()
+
+ggplotly(category_plot, tooltip = "text")
+```
+:::
+
+## Row {height=300px}
+
+::: {.card title="How These Charts Answer Question 3"}
+The bar chart compares each category’s average purchase records in high and low COVID months. We joined our category data back to the high and low labels from Question 2 so both questions use the exact same definition of a "high COVID month."
+
+The category with the highest percentage difference during high COVID months was **`r biggest_increase`**, and the category with the lowest percentage difference was **`r smallest_change`**. You can hover over each bar to see the exact percent difference.
+
+Because the high COVID months were mostly in winter, categories that people buy more around the holidays, like toys or gifts, may look like they increased because of COVID when the holidays are really the reason. We take this into account in our conclusion.
+:::
+
+# Conclusion {scrolling="true"}
+
+## Row {height=360px}
+
+::: {.card title="Major Takeaways"}
+Monthly purchase records changed by `r spring_jump_pct`% between January–February and April–June 2020. The line graphs allow us to compare later shopping peaks with reported COVID case peaks. These patterns do not establish that COVID caused the changes in purchases.
+
+Across observed state-months, the average was `r round(high_avg)` purchase records in high COVID months and `r round(low_avg)` in low months. In `r states_more` of `r nrow(state_diff_df)` areas with comparable data, the high-month average was larger. Holiday shopping may contribute to these differences.
+
+Among the ten selected categories, `r biggest_increase` had the highest percentage difference and `r smallest_change` had the lowest. This suggests that purchase patterns varied by category, although the comparison does not isolate the effect of COVID.
+:::
+
+## Row {height=300px}
+
+::: {.card title="Are We Overestimating or Underestimating?"}
+The Amazon sample may overestimate online shopping activity relative to the general population because it consists of Amazon users who volunteered their records. Holiday shopping could also make the association with COVID appear stronger. Reported COVID cases likely underestimate infections because not all infections were tested or reported. We cannot determine the overall direction of bias in the association from these data alone.
+:::
+
+::: {.card title="Future Directions"}
+To better answer our questions, we would first separate the holiday effect from the COVID effect, for example by comparing each month only to the same month in other years. We would also like to use the survey file that comes with the Amazon data to see whether COVID changed shopping differently for different age groups or income levels. Finally, we could add a third dataset about lockdown rules, like stay-at-home orders, since rules may explain shopping changes better than case counts alone.
+:::
+
+# Coding Notes {scrolling="true"}
+
+## Row {height=650px}
+
+::: {.card title="Tools We Used From Outside Class"}
+Most of our analysis uses class tools such as `filter()`, `mutate()`, `summarize()`, `arrange()`, `pivot_wider()`, and `ggplotly()`. The following additional functions help prepare the data for comparison. The links are references for checking their syntax.
+
+- **`trimws()` and `toupper()`:** Remove extra spaces and standardize state codes so the join works. See the [R documentation](https://stat.ethz.ch/R-manual/R-devel/library/base/html/trimws.html).
+- **`substr()`:** Extracts the year and month from order dates so they match the CDC data. See the [R documentation](https://stat.ethz.ch/R-manual/R-devel/library/base/html/substr.html).
+- **`gsub()`:** Removes commas from case counts and replaces underscores in category labels. See the [R documentation](https://stat.ethz.ch/R-manual/R-devel/library/base/html/grep.html).
+- **`as.Date()`, `format()`, and `paste0()`:** Convert dates and create consistent monthly labels for joining and plotting. See the [R date documentation](https://stat.ethz.ch/R-manual/R-devel/library/base/html/as.Date.html).
+:::
+
+::: {.card title="Additional Plotting and Data Tools"}
+- **`nesting()` with `complete()`:** Preserves observed state-month pairs when adding missing category counts, rather than creating every possible state-month. See the [tidyr documentation](https://tidyr.tidyverse.org/reference/complete.html).
+- **`reorder()` and `coord_flip()`:** Order bars by their values and display them horizontally so labels are readable. See the [R documentation](https://stat.ethz.ch/R-manual/R-devel/library/stats/html/reorder.factor.html) and [ggplot2 documentation](https://ggplot2.tidyverse.org/reference/coord_flip.html).
+- **`facet_wrap()`:** Gives purchases and cases separate panels because their totals have different scales. See the [ggplot2 documentation](https://ggplot2.tidyverse.org/reference/facet_wrap.html).
+- **`state.abb`:** Provides the standard state abbreviations for filtering, instead of typing each abbreviation manually. See the [R documentation](https://stat.ethz.ch/R-manual/R-devel/library/datasets/html/state.html).
+:::
+
+
+# Group Information
+
+## Row {height=30%}
+
+::: {.card title="About Our Group"}
+Our group is interested in how Amazon shopping patterns changed with COVID-19 waves across US states from 2020 to 2022. We are in lab section AG, and our TA is Sophia Kam.
+:::
+
+## Row {height=70%}
+
+::: {.card title="Aditi Sharma"}
+Aditi Sharma (The Information School, University of Washington; asharm06@uw.edu) is interested in this topic because she wants to see what the data behind everyday online shopping can reveal about people's lives. She is an Informatics student focused on software development and is interested in software engineering and product management.
+:::
+
+::: {.card title="Arisha Gupta"}
+Arisha Gupta (The Information School, University of Washington; arigupta@uw.edu) is interested in this topic because she cares about data security, and purchase histories show how much personal information shopping data can reveal. She is interested in product design and product management, and she loves designing products with modularity in mind.
+:::
